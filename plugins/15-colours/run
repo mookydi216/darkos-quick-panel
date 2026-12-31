@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
+from qpl import *  # noqa: F403
+
+# contrast, dark areas and tint go through the screen's colour table, which the panel's service sets when it reads its settings
+VIA = {"contrast": ("Contrast", "sun", "50% is normal"), "brightness": ("Dark areas", "moon", "Higher shows more in dark places. 50% is normal"), "hue": ("Tint", "drop", "Lower is cooler, higher is warmer. 50% is normal")}
+if VERB == "page":
+    for k, (n, i, t) in VIA.items(): slider(k, n, conf("col_" + k, "50"), i, t)  # noqa: E701
+    do("reset", "Back to normal")
+elif ID == "reset":
+    for k in list(VIA) + ["saturation"]: conf_set("col_" + k, 50)  # noqa: E701
+    row("Z", "conf"); again()  # noqa: E702
+elif ID in VIA: conf_set("col_" + ID, VALUE); row("Z", "conf")  # noqa: E701,E702

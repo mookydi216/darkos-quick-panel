@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
+from qpl import *  # noqa: F403
+
+
+def started():
+    """What the menu itself counted before play time was kept: how often each game was started."""
+    n = {}
+    for f in Path("/roms").glob("*/gamelist.xml"):
+        try: t = f.read_text(errors="replace")  # noqa: E701
+        except OSError: continue  # noqa: E701
+        for g in re.findall(r"<game\b.*?</game>", t, re.S):
+            p, c = re.search(r"<path>\./(.*?)</path>", g), re.search(r"<playcount>(\d+)", g)
+            if p and c and int(c.group(1)):
+                x = p.group(1)
+                for a, b in (("&apos;", "'"), ("&quot;", '"'), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")): x = x.replace(a, b)  # noqa: E701
+                n[f"{f.parent.name}/{x}"] = int(c.group(1))
+    return n
+
+
+def times(n): return "Started once" if n == 1 else f"Started {n} times"  # noqa: E302,E704
+
+
+if VERB == "page":
+    t = dict(client().State().data.get("playtime", {})); n = started(); p = playing()  # noqa: E702
+    if p.get("running") and p.get("rom"):
+        k = f"{p.get('system')}/{p.get('rom')}"; info("This game", hm(t.get(k, 0)), p.get("name", ""))  # noqa: E702
+    info("All games together", hm(sum(t.values())), "Counted from 31 December 2026. Before that only how often a game was started was kept" if n else "")
+    O = ["Off", "30 min", "1 h", "2 h"]
+    steps("remind", "Remind me to stop", int(conf("remind", "0") or 0), O, "Counts from when a game starts")
+    if t: head("Most played")  # noqa: E701
+    for g, m in sorted(t.items(), key=lambda x: -x[1])[:15]: info(Path(g).stem, hm(m), g.split("/")[0] + (", " + times(n[g]).lower() if g in n else ""))  # noqa: E701
+    old = sorted(((g, c) for g, c in n.items() if g not in t), key=lambda x: -x[1])[:15]
+    if old: head("Played before the time was counted")  # noqa: E701
+    for g, c in old: info(Path(g).stem, times(c), g.split("/")[0])  # noqa: E701
+else: conf_set("remind", VALUE); row("Z", "conf")  # noqa: E701,E702

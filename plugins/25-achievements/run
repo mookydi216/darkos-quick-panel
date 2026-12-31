@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib"))
+from qpl import *  # noqa: F403
+import urllib.error, urllib.parse, urllib.request  # noqa: E401,E402
+C = client(); SITE = os.environ.get("QP_RA", "https://retroachievements.org/dorequest.php"); NAME = Path("/dev/shm/quickpanel.ra-name")  # noqa: E702
+
+
+def accounts():
+    """(name, token, has a password) of each RetroArch here: the 32 and the 64 bit one keep their own."""
+    fs = [d / "retroarch.cfg" for d in C.retroarch_dirs() if (d / "retroarch.cfg").exists()]
+    return [(cfg_get(f, "cheevos_username"), cfg_get(f, "cheevos_token"), cfg_get(f, "cheevos_password")) for f in fs]
+
+
+def ask(**a):
+    """What the site answers, {} when it cannot be reached. The password goes in the body, over https, and is not kept."""
+    try:
+        q = urllib.request.Request(SITE, urllib.parse.urlencode({"r": "login2", **a}).encode(), {"User-Agent": "RetroHandheldPanel/1.0"})
+        return json.loads(urllib.request.urlopen(q, timeout=8).read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        try: return json.loads(e.read().decode("utf-8", "replace"))  # noqa: E701
+        except ValueError: return {}  # noqa: E701
+    except (OSError, ValueError):
+        return {}
+
+
+def give(user, token):
+    for k, v in (("cheevos_username", user), ("cheevos_token", token), ("cheevos_password", "")): C.ra_set(k, v)  # noqa: E701
+
+
+A = accounts(); user, token = next(((u, t) for u, t, _ in A if u and t), ("", "")); half = next((u for u, t, w in A if u and w), "")  # noqa: E702
+busy = playing().get("retroarch") if VERB != "page" else False
+if VERB == "page" and SUB == "account":
+    title("Account")
+    if user and not NAME.exists():
+        r = ask(u=user, t=token)
+        if r.get("Success"): info(user, "Signed in", f"{r.get('Score', 0)} points")  # noqa: E701
+        elif r: info(user, "Signed out", "RetroAchievements does not accept the saved sign-in any more. Sign in again")  # noqa: E701
+        else: info(user, "Not checked", "Saved here. RetroAchievements could not be reached to check it")  # noqa: E701
+        if any((u, t) != (user, token) for u, t, _ in A): do("both", "Use it for every game", "", "Only one of the two RetroArch programs knows it now")  # noqa: E701
+        text("name", "Use another account", "", "Type the user name, then the password"); do("out", "Sign out")  # noqa: E702
+    else:
+        n = NAME.read_text() if NAME.exists() else half
+        text("name", "User name", n or "Not typed yet", "From RetroAchievements.org. The account is free")
+        if n: text("word", "Password", "", "Then it signs in. The password itself is not kept")  # noqa: E701
+        if user: do("keep", f"Stay signed in as {user}")  # noqa: E701
+elif VERB == "page":
+    on = C.ra_setting("cheevos_enable") == "true"
+    switch("cheevos_enable", "Achievements", on, "From RetroAchievements.org, for RetroArch games")
+    page("account", "Account", user or (half and "Not finished") or "Not signed in", "" if user else "Sign in here")
+    switch("cheevos_hardcore_mode_enable", "Hardcore mode", C.ra_setting("cheevos_hardcore_mode_enable") == "true", "No save states or cheats, worth more points")
+    switch("cheevos_badges_enable", "Show the badge pictures", C.ra_setting("cheevos_badges_enable") == "true")
+    if playing().get("running"): do("list", "List of this game", "", "Opens RetroArch's menu: Achievements")  # noqa: E701
+elif ID == "list": in_game("menu")  # noqa: E701
+elif ID == "name":
+    if VALUE.strip():
+        NAME.unlink(missing_ok=True); f = os.open(NAME, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600); os.write(f, VALUE.strip().encode()); os.close(f)  # noqa: E702
+        say("Now the password")
+    again()
+elif ID == "keep": NAME.unlink(missing_ok=True); again()  # noqa: E701,E702
+elif busy: say("Close the game first: RetroArch would undo this"); again()  # noqa: E701,E702
+elif ID == "word":
+    n = NAME.read_text() if NAME.exists() else half
+    r = ask(u=n, p=VALUE) if VALUE else {}
+    if r.get("Success") and r.get("Token"):
+        give(r.get("User") or n, r["Token"]); C.ra_set("cheevos_enable", "true"); NAME.unlink(missing_ok=True); say(f"Signed in as {r.get('User') or n}")  # noqa: E702
+    else: say("The user name or password is not right" if r else "RetroAchievements could not be reached")  # noqa: E701
+    again()
+elif ID == "both": give(user, token); say("Done, from the next game"); again()  # noqa: E701,E702
+elif ID == "out": give("", ""); NAME.unlink(missing_ok=True); say("Signed out"); again()  # noqa: E701,E702
+else: C.ra_set(ID, "true" if VALUE == "1" else "false"); say("From the next game")  # noqa: E701,E702

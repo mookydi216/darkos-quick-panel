@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+import os, sys
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib")]
+from qpl import *  # noqa: F403
+import player as M
+ME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "player.py"); PER = 80  # noqa: E702
+now = M.alive()
+names = lambda: {M.key(p["name"]): p for p in M.load(M.LIST, {"playlists": []})["playlists"]}  # noqa: E731
+
+
+def the_player():
+    n = now or {}
+    st = {"play": 1, "load": 2}.get(n.get("state"), 0)
+    pos = n.get("pos", 0) + (time.monotonic() - n["at"] if st == 1 else 0)
+    under = n.get("err") or ("Waits until the game is closed" if n.get("held") else f"Fetching, {n['pct']} %" if st == 2 and n.get("pct") else n.get("artist", ""))
+    row("P", "player", n.get("title") or "Nothing is playing", under or ("" if n.get("title") else "Press play, or choose below"),
+        f"{int(max(0, pos))},{int(n.get('len', 0))},{st},{n.get('shuffle', int(conf('music_shuffle', '0') or 0))},{n.get('repeat', int(conf('music_repeat', '1') or 0))}", n.get("pic", ""))
+
+
+def songs(what, part, per=PER):
+    L = M.songs_of(what)
+    for s in L[part * per:(part + 1) * per]:
+        mine = now and now.get("id") == s["id"]
+        row("A", f"s:{what} {s['id']}", s["title"], "Playing" if mine and now["state"] == "play" else "", s["artist"], "mus" if mine else "")
+    if len(L) > (part + 1) * per: page(f"{SUB.split('/')[0]}/{what}/{part + 1}", "More songs", str(len(L) - (part + 1) * per))  # noqa: E701
+
+
+def fresh():
+    """The Homelab's list is asked for beside this; the page shows the last one meanwhile."""
+    if RETRO and time.time() - M.load(M.LIST, {}).get("at", 0) > 60:
+        subprocess.Popen([sys.executable, ME, "refresh"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    return False
+
+
+if VERB == "page":
+    p = SUB.split("/")
+    if not shutil.which("ffmpeg"): info("No music player on this console", "", "It needs ffmpeg"); sys.exit()  # noqa: E701,E702
+    if not SUB:
+        fresh()
+        the_player()
+        slider("vol", "Music volume", conf("music_vol", "40") or 40, "vol")
+        head("Your library")
+        d, here = M.load(M.LIST, {"songs": [], "playlists": []}), M.local()
+        if RETRO:
+            page("lists", "Playlists", str(len(d["playlists"])) if d["playlists"] else "", "From the Homelab")
+            page("songs/all", "All songs", str(len(d["songs"])) if d["songs"] else "", "From the Homelab")
+        page("songs/here", "On this console", str(len(here)), "Plays without Wi-Fi")
+        head("Options")
+        steps("where", "Plays", int(conf("music_where", "0") or 0), ["ALWAYS", "IN MENU", "IN GAMES"])
+        switch("quiet", "Quieter in games", conf("music_quiet", "1") == "1")
+        f = M.front_now()
+        page("front", "Menu music", "On this console" if f == "here" else M.kept()["lists"].get(f, {}).get("name", "") if f else "Its own", "What plays on the front page")
+    elif p[0] == "lists":
+        title("Playlists")
+        if not M.LIST.exists(): M.refresh() if RETRO else None  # noqa: E701
+        L, k = names(), M.kept()["lists"]
+        for h, x in L.items(): page(f"list/{h}", x["name"], str(len(x["ids"])), "On this console" if h in k else "")  # noqa: E701
+        for h, x in k.items():
+            if h not in L and h != "all": page(f"list/{h}", x["name"], str(len(x["ids"])), "On this console")  # noqa: E701
+        if not L and not k: info("No playlists yet", "", "Make one on the Music page of the Homelab app")  # noqa: E701
+    elif p[0] == "songs":
+        part = int(p[2]) if len(p) > 2 else 0
+        title("On this console" if p[1] == "here" else "All songs")
+        if p[1] == "all" and not M.LIST.exists(): M.refresh()  # noqa: E701
+        n = len(M.songs_of(p[1]))
+        if not n: info("No songs yet", "", "Put music in the folder  music  on the SD card, or keep a playlist here" if p[1] == "here" else "The Music page of your Homelab is still empty")  # noqa: E701
+        else:
+            if not part:
+                do(f"s:{p[1]}", "Play all", f"{n} songs")
+            songs(p[1], part)
+    elif p[0] == "list":
+        x, k = names().get(p[1]), M.kept()["lists"].get(p[1])
+        part = int(p[2]) if len(p) > 2 else 0
+        title((x or k or {"name": "Playlist"})["name"])
+        L = M.songs_of(p[1])
+        if not part:
+            job = M.load(M.KEEP, {})
+            if L: do(f"s:{p[1]}", "Play", f"{len(L)} songs")  # noqa: E701
+            if job.get("what") == p[1]: info("Copying to this console", f"{job['at']} of {job['of']}", "It goes on when you leave this page")  # noqa: E701
+            elif L and set(s["id"] for s in L) - set(M.kept()["songs"]): do(f"keep:{p[1]}", "Keep on this console", f"{sum(s.get('size', 0) for s in L) >> 20} MB", "Then it plays without Wi-Fi")  # noqa: E701
+            if k:
+                do(f"front:{p[1]}", "Use as menu music", "In use" if M.front_now() == p[1] else "")
+                do(f"drop:{p[1]}", "Remove from this console", "", "It stays on the Homelab")
+            if x and x.get("missing"): info(f"{x['missing']} songs are not on the Homelab any more", "", "Only their names are left in this list")  # noqa: E701
+            if L: head("Songs")  # noqa: E701
+        songs(p[1], part)
+    elif p[0] == "front":
+        title("Menu music")
+        f = M.front_now()
+        do("front:", "The console's own songs", "In use" if not f else "")
+        if M.local(): do("front:here", "Every song on this console", "In use" if f == "here" else "")  # noqa: E701
+        for h, x in M.kept()["lists"].items(): do(f"front:{h}", x["name"], "In use" if f == h else "", f"{len(x['ids'])} songs")  # noqa: E701
+        info("More playlists", "", "Open a playlist and choose Keep on this console. Switch the music on or off in the menu: Settings > Sound")
+elif ID in ("toggle", "next", "prev", "shuffle", "repeat"): M.send(ID); again()  # noqa: E701,E702
+elif ID == "vol":
+    conf_set("music_vol", VALUE)
+    if now: M.send("vol")  # noqa: E701
+elif ID in ("where", "quiet"):
+    conf_set("music_" + ID, VALUE)
+    if now: M.send("look")  # noqa: E701
+elif ID.startswith("s:"): M.send("play", ID[2:]); again()  # noqa: E701,E702
+elif ID.startswith("keep:"):
+    behind(f"{sys.executable} '{ME}' keep {ID[5:]}", "Music"); time.sleep(.5); say("Copying. You get a note when it is done"); again()  # noqa: E702
+elif ID.startswith("drop:"): M.drop(ID[5:]); again()  # noqa: E701,E702
+elif ID.startswith("front:"): M.front(ID[6:]); again()  # noqa: E701,E702
