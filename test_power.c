@@ -209,6 +209,28 @@ int main(void) {
         printf("limit %.1f W: uses %ld mW, %d of 599 s above it\n", tenths[s] / 10.f, sum / 599, over);
         assert(tenths[s] < 27 ? mw < 2700 : over < 30);
     }
+    /* a limit that the clocks cannot reach: fewer pictures too, and the page is told when that is not enough either */
+    for (int s = 0; s < 2; s++) {
+        K.tdpw = 0;
+        K.lock = s;
+        K.fps = 30;
+        lock_play = 1;
+        memset(&PL, 0, sizeof PL);
+        set_power();
+        for (int i = 0; i < 300; i++)
+            limit_tick(2700, 0);
+        printf("limit 1.5 W, lock %d: %d pictures a second, told %ld mW\n", s, lock_rate(), PL.told);
+        assert(lock_rate() == 30 && PL.told == 2700 && !access(LIMITFILE, F_OK) && top_of(0) == 1008000);
+        for (int i = 0; i < 9000; i++)
+            limit_tick(900, 0);
+        assert(lock_rate() == (s ? 30 : 0) && !PL.told && access(LIMITFILE, F_OK) && top_of(0) == 1296000);
+    }
+    lock_play = 0; /* an emulator: never fewer pictures */
+    memset(&PL, 0, sizeof PL);
+    K.lock = 0;
+    for (int i = 0; i < 300; i++)
+        limit_tick(2700, 0);
+    assert(!PL.slow && PL.told == 2700);
     limit_tick(9000, 1); /* charging: nothing to go by */
     K.tdp = 0;
     set_power();

@@ -126,6 +126,7 @@ int pad_event(qp_pad *p, int *type, int *code, int *val);
 int pad_abs(qp_pad *p, int axis, int *lo, int *mid, int *hi);
 int pad_bits(int fd, uint8_t *k);
 int pad_send(const char *dev, const int *codes, int n, int ms);
+int pad_type(const char *text); /* \b and \n are Backspace and Enter */
 int64_t now_us(void);
 int act_main(qp_hw *h, int argc, char **argv); /* one action; prints one JSON line */
 #endif

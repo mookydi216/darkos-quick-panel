@@ -8,6 +8,9 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
+#include <stdio.h>
+#include <glob.h>
 #define ON(p, c) ((p)->down[(c) / 8] >> ((c) % 8) & 1)
 
 static void put(int fd, int type, int code, int val) {
@@ -202,6 +205,76 @@ int pad_send(const char *dev, const int *c, int n, int ms) {
         usleep(20000);
     }
     close(f);
+    return 0;
+}
+
+/* text for the running game, as if typed on a US keyboard. PortMaster's button helper already is a keyboard the game
+ * listens to; without one a keyboard is made for the moment */
+static int kb_there(void) {
+    glob_t g;
+    int fd = -1;
+    if (glob("/dev/input/event*", 0, 0, &g))
+        return -1;
+    for (size_t i = 0; i < g.gl_pathc && fd < 0; i++) {
+        uint8_t k[96] = {0};
+        int f = open(g.gl_pathv[i], O_RDWR | O_CLOEXEC | O_NONBLOCK), ok = f >= 0 && ioctl(f, EVIOCGBIT(EV_KEY, 96), k) > 0;
+        for (int c = KEY_1; ok && c <= KEY_SPACE; c++)
+            if (c != KEY_LEFTCTRL && c != KEY_LEFTALT && c != KEY_KPASTERISK && c != KEY_RIGHTSHIFT)
+                ok = k[c / 8] >> (c % 8) & 1;
+        if (ok)
+            fd = f;
+        else if (f >= 0)
+            close(f);
+    }
+    globfree(&g);
+    return fd;
+}
+
+int pad_type(const char *s) {
+    static const char *const rows[] = {"1234567890-=\b", "qwertyuiop[]\n", "asdfghjkl;'`", "\\zxcvbnm,./"},
+                             *const up[] = {"!@#$%^&*()_+", "QWERTYUIOP{}", "ASDFGHJKL:\"~", "|ZXCVBNM<>?"};
+    static const int first[] = {KEY_1, KEY_Q, KEY_A, KEY_BACKSLASH};
+    int own = 0, fd = kb_there();
+    if (fd < 0) {
+        fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0)
+            return -errno;
+        struct uinput_user_dev u = {.name = "Quick Panel keyboard", .id = {BUS_USB, 0x1209, 0x5150, 1}};
+        ioctl(fd, UI_SET_EVBIT, EV_KEY);
+        for (int c = KEY_ESC; c <= KEY_F10; c++)
+            ioctl(fd, UI_SET_KEYBIT, c);
+        if (write(fd, &u, sizeof u) != sizeof u || ioctl(fd, UI_DEV_CREATE)) {
+            close(fd);
+            return -EIO;
+        }
+        own = 1;
+        usleep(1500000); /* the game has to notice it first */
+    }
+    for (; *s; s++) {
+        int code = *s == ' ' ? KEY_SPACE : 0, shift = 0;
+        for (int r = 0; r < 4 && !code; r++) {
+            const char *a = strchr(rows[r], *s), *b = strchr(up[r], *s);
+            if (a)
+                code = first[r] + (a - rows[r]);
+            else if (b)
+                code = first[r] + (b - up[r]), shift = 1;
+        }
+        if (!code)
+            continue;
+        if (shift)
+            put(fd, EV_KEY, KEY_LEFTSHIFT, 1), usleep(25000);
+        put(fd, EV_KEY, code, 1);
+        usleep(45000); /* a slow game looks at the keys once a frame */
+        put(fd, EV_KEY, code, 0);
+        if (shift)
+            usleep(15000), put(fd, EV_KEY, KEY_LEFTSHIFT, 0);
+        usleep(45000);
+    }
+    if (own) {
+        usleep(300000);
+        ioctl(fd, UI_DEV_DESTROY);
+    }
+    close(fd);
     return 0;
 }
 

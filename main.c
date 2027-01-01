@@ -566,7 +566,38 @@ static int playing_ra;
  * below it for a while gives one step back --- */
 static struct {
     int cap[QP_PARTS], over, under, turn, rest, ready;
+    int slow; /* clocks at the bottom and still too much: fewer pictures too, SLOWER[slow] at most */
+    long told;
 } PL;
+static const int SLOWER[] = {60, 45, 40, 35, 30};
+#define SLOW_N ((int)(sizeof SLOWER / sizeof *SLOWER))
+static int lock_play; /* a game is on the screen that may have fewer pictures (no emulator) */
+
+/* the most pictures a second right now, 0 = as many as it likes */
+static int lock_rate(void) {
+    int f = K.lock ? K.fps : 0;
+    if (K.tdp && PL.slow && (!f || f > SLOWER[PL.slow]))
+        f = SLOWER[PL.slow];
+    return f;
+}
+
+static void lock_now(void) {
+    lock_set(lock_play ? lock_rate() : 0, lock_play && K.tear);
+}
+
+/* for the panel's page: nothing is left to lower, and it still uses this much (0 = all is well) */
+static void limit_tell(long mw) {
+    if (mw == PL.told || (mw && PL.told && labs(mw - PL.told) < 100))
+        return;
+    PL.told = mw;
+    unlink(LIMITFILE);
+    int f = mw ? open(LIMITFILE, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644) : -1;
+    if (f >= 0) {
+        if (dprintf(f, "%ld %d\n", mw, lock_play ? lock_rate() : 0) < 0)
+            unlink(LIMITFILE);
+        close(f);
+    }
+}
 
 static int heat_low(void);
 
@@ -595,8 +626,10 @@ static void set_power(void) {
 
 static void limit_tick(long mw, int charging) {
     static const int step[] = TDP_STEPS;
-    if (!K.tdp || charging || mw <= 0)
+    if (!K.tdp || charging || mw <= 0) {
+        limit_tell(0);
         return;
+    }
     int top[QP_PARTS], i = K.tdpw < 0 || K.tdpw > 6 ? 3 : K.tdpw;
     long most = step[i] * 100;
     power_tops(&H, K.want.over, top);
@@ -610,6 +643,12 @@ static void limit_tick(long mw, int charging) {
     if (d < 0 && PL.rest < 240)
         PL.rest += 15; /* it did not stay below it: wait longer before the next step up */
     PL.over = PL.under = 0;
+    if (d > 0 && PL.slow) { /* the pictures come back first */
+        PL.slow--;
+        lock_now();
+        limit_tell(0);
+        return;
+    }
     for (int n = 0; n < QP_PARTS; n++) {
         int k = PL.turn;
         PL.turn = (PL.turn + 1) % QP_PARTS;
@@ -618,8 +657,20 @@ static void limit_tick(long mw, int charging) {
             continue;
         PL.cap[k] = to;
         set_power();
+        limit_tell(0);
         return;
     }
+    if (d > 0)
+        return;
+    int was = lock_rate();
+    while (lock_play && PL.slow < SLOW_N - 1) {
+        PL.slow++;
+        if (lock_rate() != was) {
+            lock_now();
+            return;
+        }
+    }
+    limit_tell(mw);
 }
 
 static void auto_reset(const char *game) {
@@ -686,7 +737,7 @@ static void auto_tick(float fps) {
             A.natural = fps;
         return;
     }
-    float limit_ = playing_ra || !K.lock ? 1000 : K.fps; /* an emulator with fewer pictures runs in slow motion */
+    float limit_ = playing_ra || !lock_rate() ? 1000 : lock_rate(); /* an emulator with fewer pictures runs in slow motion */
     float want = A.natural < limit_ ? A.natural : limit_;
     A.since++;
     if (fps < want - 1.6f) {
@@ -726,7 +777,8 @@ static void power_now(void) {
     char nm[128] = "", f[400], b[16];
     int pid, ra = 0, play = now_playing(nm, sizeof nm, &pid, &ra);
     playing_ra = ra;
-    lock_set(play && !ra && K.lock ? K.fps : 0, play && !ra && K.tear);
+    lock_play = play && !ra;
+    lock_now();
     if (!K.autop || !play)
         *A.game = 0;
     else if (strcmp(nm, A.game)) {
@@ -1500,6 +1552,29 @@ static void wifi_game(const char *game, int ra) {
         run_self("radio", "wlan", "on");
 }
 
+/* another game: its own volumes for the game and the music (plugins/30-music, page "Mix") */
+#define MIXER "/home/ark/.config/quickpanel/mixer.conf"
+
+/* what runs, for the plugins: they are not root and cannot see a game that is (everything through Weston) */
+static void game_note(const char *game) {
+    int f = open("/dev/shm/quickpanel.game", O_CREAT | O_TRUNC | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (f >= 0 && write(f, game, strlen(game)) < 0)
+        perror("game");
+    if (f >= 0)
+        close(f);
+}
+
+static void mix_game(void) {
+    pid_t k = fork();
+    if (k > 0)
+        born(k);
+    if (!k) {
+        setsid();
+        execlp("python3", "python3", "-B", QPDIR "/plugins/30-music/player.py", "mix", (char *)0);
+        _exit(127);
+    }
+}
+
 static int cap_on;
 static int64_t cap_end;
 static int cap_c[QP_KEYS], cap_n, cap_a[QP_KEYS], cap_an;
@@ -1603,6 +1678,7 @@ static void new_conf(void) {
     load_conf();
     wifi_soon = 1;
     night_now();
+    limit_tell(0);
     memset(&PL, 0, sizeof PL);
     *A.game = 0; /* auto power starts again with the new wishes */
     power_now();
@@ -1616,15 +1692,15 @@ static void new_conf(void) {
 static void answer(job *j) {
     j->buf[j->n] = 0;
     if (!strcmp(j->page, "status")) {
-        int c, ch, e, w, nw, hl;
-        if (sscanf(j->buf, "ST\t%d\t%d\t%d\t%d\t%d\t%d", &c, &ch, &e, &w, &nw, &hl) == 6) {
+        int c, ch, e, w, nw, hl, gm = 0;
+        if (sscanf(j->buf, "ST\t%d\t%d\t%d\t%d\t%d\t%d\t%d", &c, &ch, &e, &w, &nw, &hl, &gm) >= 6) {
             home = hl;
             ui_homelab(hl > 0);
             if (ui_is_open() && w && hl < 2 && (!looked || now_us() - looked > 60000000)) {
                 looked = now_us();
                 start("find", 0, 0);
             }
-            ui_status s = {"", "", c, ch, e, w, nw};
+            ui_status s = {"", "", c, ch, e, w, nw, gm};
             time_t t = time(0);
             struct tm *q = localtime(&t);
             CAT(s.time, "%02d:%02d", q->tm_hour, q->tm_min);
@@ -2185,6 +2261,11 @@ static int daemon_main(int n, char **a) {
             if (strcmp(nm, last)) {
                 if (!shot)
                     wifi_game(nm, ra);
+                if (!shot) {
+                    game_note(nm);
+                    if (!access(MIXER, F_OK))
+                        mix_game();
+                }
                 CAT(last, "%s", nm);
                 since = t;
                 play_from = *nm ? t : 0;
@@ -2220,6 +2301,7 @@ static int daemon_main(int n, char **a) {
     power_apply(&H, &(qp_want){.cpu = 3}, NULL);
     fast_mark(&H, 0);
     lock_set(0, 0);
+    unlink(LIMITFILE);
     rest();
     if (bye == 3) {
         if (!getenv("QP_OPEN"))

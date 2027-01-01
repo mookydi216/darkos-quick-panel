@@ -40,6 +40,7 @@ int work_now(char *what, size_t n); /* downloads, pictures, updates: 1 = somethi
 void power_tops(const qp_hw *h, int over, int top[QP_PARTS]);
 void power_apply(qp_hw *h, const qp_want *w, const int *cap);
 void lock_set(int fps, int tear);
+#define LIMITFILE "/dev/shm/quickpanel.limit" /* the power limit cannot be reached: "mW pictures-a-second" */
 #define FPS_MIN 10 /* the frame limit goes from here to 60 in steps of 5 */
 void old_rate(const char *file);
 int radio_was_cut(const char *type);

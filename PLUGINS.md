@@ -31,6 +31,7 @@ It shows up in the panel at once, nothing has to be restarted. It runs as the us
 | `A name label right note` | something to do |
 | `K name label right note` | asks for text (`$QP_VALUE`) |
 | `P name title artist place,length,state,mixed,repeat picture` | music player; answers `toggle`, `prev`, `next`, `shuffle`, `repeat` |
+| `Q file` | a QR code from a text file: one line per row, `1` is dark. The page is read again every few seconds |
 | `G p:90-hello/more label right note` | opens another page; `run page more` is asked |
 
 Answers after a `set`: `M text` says something, `R` reads the page again, `P page` opens a page,

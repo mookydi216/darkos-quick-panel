@@ -33,6 +33,8 @@ If the console gets too hot, the panel first lowers the speeds. If that is not e
 "Screen off until downloads are done" keeps the console awake with the screen off while something is being fetched, then lets it sleep or switches it off.
 
 The music page plays the songs in the `music` folder of the SD card, in the menu and during games, with shuffle and repeat.
+Music and game are heard together. The Mix page has a slider for each, down to silent, and remembers them for every game.
+With a Homelab, the Spotify page controls Spotify on your devices: playlists, liked songs, albums, search and queue.
 
 ![Save states](docs/saves.png)
 

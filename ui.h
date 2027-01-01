@@ -37,7 +37,7 @@ typedef struct {
 
 typedef struct {
     char time[8], bat[8];
-    int pct, charging, ear, wifi, news;
+    int pct, charging, ear, wifi, news, game;
 } ui_status;
 
 enum { UK_UP, UK_DOWN, UK_LEFT, UK_RIGHT, UK_A, UK_B, UK_X, UK_Y, UK_L, UK_R, UK_N };

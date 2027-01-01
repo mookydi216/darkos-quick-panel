@@ -84,7 +84,7 @@ int main(int n, char **a) {
         puts("no font");
         return 1;
     }
-    ui_status s = {"14:32", "78%", 78, 0, 1, 1, 1};
+    ui_status s = {"14:32", "78%", 78, 0, 1, 1, 1, 1};
     ui_status_set(&s);
     int bad = 0;
     ui_step(T);

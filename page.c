@@ -1131,11 +1131,20 @@ static void p_perf(qp_hw *h) {
     printf("W\tauto\tAuto power\t%d\tHolds %s with the lowest processor and graphics speed\n", autop,
            locked ? "the frame limit" : "the game's full speed");
     int tdp = cfg("tdp", 0);
-    printf("W\ttdp\tPower limit\t%d\tLowers the speeds until the whole console uses less than this\n", tdp);
+    printf("W\ttdp\tPower limit\t%d\tLowers the speeds, then the frame rate, until the whole console uses less\n", tdp);
     if (tdp) {
         printf("T\ttdpw\tWatts\t%d\t" TDP_NAMES "\n", cfg("tdpw", 3));
         if (up)
             puts("I\tWaits for the battery\t\tThe use cannot be measured while it charges");
+        char lb[40] = "";
+        long low = 0;
+        int lf = 0;
+        if (!up && rd(LIMITFILE, lb, sizeof lb) > 0 && sscanf(lb, "%ld %d", &low, &lf) == 2 && low > 0) {
+            printf("I\tIt cannot go lower\t%ld.%ld W\tLowest speeds%s", low / 1000, low % 1000 / 100, lf ? "" : ". ");
+            if (lf)
+                printf(" and %d pictures a second. ", lf);
+            puts("A darker screen saves more");
+        }
     }
     if (locked) {
         if (play && !ra && !can_lock(on = scr_owner()) && on)
@@ -1189,7 +1198,9 @@ static void p_game(qp_hw *h) {
     }
     printf("H\t%s\n", clean(nm));
     if (!ra) {
-        puts("I\tThis is not a RetroArch game\t\tSave inside the game itself first\nA\tkill\tClose this program");
+        puts("H\tKeyboard\nK\ttype\tType into the game\t\tFor a name or a search. Y opens this from every page\n"
+             "A\tenter\tPress Enter\nA\terase\tErase the text in the game");
+        puts("H\tProgram\nI\tThis is not a RetroArch game\t\tSave inside the game itself first\nA\tkill\tClose this program");
         clip_rows();
         return;
     }
@@ -1586,11 +1597,14 @@ static void p_status(qp_hw *h) {
     long c = bat_pct(h, &chg);
     struct stat a, b;
     int news = !stat(NOTES, &a) && a.st_size > 0 && (stat(NOTES ".seen", &b) || a.st_mtime > b.st_mtime);
-    printf("ST\t%ld\t%d\t%d\t%d\t%d\t%d\n", c, chg, bt_sink(s, sizeof s), wifi_bars(h), news,
+    char nm[128];
+    int pid, ra = 1, gm = now_playing(nm, sizeof nm, &pid, &ra) && !ra; /* a game that can want a keyboard */
+    printf("ST\t%ld\t%d\t%d\t%d\t%d\t%d\t%d\n", c, chg, bt_sink(s, sizeof s), wifi_bars(h), news,
            cfg("show_home", 0) == 2   ? 0
            : connected()              ? 2
            : cfg("show_home", 0) == 1 ? 1
-                                      : !access(SERVER, F_OK));
+                                      : !access(SERVER, F_OK),
+           gm);
 }
 
 static int page_main(qp_hw *h, const char *id) {
@@ -1985,6 +1999,14 @@ static int set_game(const char *id, const char *v) {
     }
     if (!now_playing(nm, sizeof nm, &pid, &ra))
         return fail("no game is running");
+    if (!strcmp(id, "type") || !strcmp(id, "enter") || !strcmp(id, "erase")) { /* typed once the panel is closed */
+        if (ra)
+            return fail("RetroArch games do not use a keyboard");
+        if (*id == 't' && !*v)
+            return fail("Nothing was typed");
+        printf("D\t%s:%s\n", id, *id == 't' ? v : "");
+        return 0;
+    }
     if (!strcmp(id, "kill")) {
         if (ra || pid < 2)
             return 1;
@@ -2088,6 +2110,12 @@ static int game_do(qp_hw *h, const char *c) {
             int k[2] = {ra_code(h, "input_enable_hotkey_btn"), ra_code(h, x[i][1])};
             return !k[0] || !k[1] || pad_send(h->pad, k, 2, 120);
         }
+    if (!strncmp(c, "type:", 5))
+        return !!pad_type(c + 5);
+    if (!strcmp(c, "enter:"))
+        return !!pad_type("\n");
+    if (!strcmp(c, "erase:"))
+        return !!pad_type("\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b");
     if (!strncmp(c, "load:", 5) || !strncmp(c, "save:", 5))
         return slot_do(h, c);
     if (!strcmp(c, "app"))

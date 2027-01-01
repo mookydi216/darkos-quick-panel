@@ -13,7 +13,9 @@ if RETRO is None:  # noqa: F405
     else: behind(f"sudo -n bash {shlex.quote(str(ROOT / 'install-app.sh'))}", "Homelab Retro is installed"); say("Installing. The bell tells you when it is ready.")  # noqa: E701,E702,F405
     sys.exit(0)
 C = client(); st = C.State()  # noqa: E702
-if VERB == "page" and not SUB: do("app", "Open Homelab Retro", "", "The whole app: games, saves, device")  # noqa: E701
+if VERB == "page" and not SUB:
+    do("app", "Open Homelab Retro", "", "The whole app: games, saves, device")
+    if hasattr(C, "tailscale_info"): page("tailscale", "Tailscale", "", "Your Homelab from any network")  # noqa: E701
 PY = f"python3 {shlex.quote(str(RETRO / 'retro-sync-client.py'))}"
 
 
@@ -119,6 +121,23 @@ elif VERB == "page" and SUB == "downloads":
     if not q["wait"]: info("Nothing is on its way", "", "PC games: choose the games you want, they come one after the other")  # noqa: E701
     for i, why in list(q["failed"].items())[-5:]: info("It did not work", "", why[:150])  # noqa: E701
     head("On the screen"); switch("bar", "Bar on top while something downloads", not C.PC_BAR_OFF.exists(), "In Homelab Home and Homelab Retro")  # noqa: E702
+elif VERB == "page" and SUB == "tailscale":
+    title("Tailscale"); i = C.tailscale_info()  # noqa: E702
+    if i["state"] == "on":
+        info("Connected", i["ip"], f"As {i['name']}. Your Homelab can be reached from any network"); do("off", "Turn it off"); do("newer", "Look for a newer version", i["version"]); do("logout", "Sign out")  # noqa: E702
+    elif i["url"]:
+        if i["qr"]: row("Q", C.TS_QR)  # noqa: E701
+        info("Scan this with your phone", "", "Sign in with the same account as your Homelab. Or open " + i["url"]); do("login", "New code")  # noqa: E702
+    elif not i["installed"]: do("login", "Install it and sign in", "", "Your Homelab from any network, also a phone's hotspot. Takes about a minute")  # noqa: E701
+    elif i["state"] == "off": info("Off"); do("on", "Turn it on"); do("login", "Sign in again")  # noqa: E701,E702
+    else: do("login", "Sign in", "", "Shows a code to scan with your phone")  # noqa: E701
+elif SUB == "tailscale":
+    if ID == "login" and not C.tailscale_info()["installed"]:
+        behind(PY + " tailscale login", "Tailscale: open its page and scan the code"); say("Installing. The bell tells you when it is ready")  # noqa: E702
+    else:
+        ok, why = C.tailscale_do({"newer": "install"}.get(ID, ID), 100)
+        if not ok or ID == "newer": say(why)  # noqa: E701
+        again()
 elif SUB == "downloads" and ID == "bar":
     C.PC_BAR_OFF.parent.mkdir(parents=True, exist_ok=True)
     if VALUE == "1": C.PC_BAR_OFF.unlink(missing_ok=True)  # noqa: E701

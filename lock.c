@@ -16,6 +16,10 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 /* number of the call and size of its data, from drm.h; the same on 32 and 64 bit programs */
 #define SHOWN(req) ((unsigned)(req) & 0xffff)
@@ -26,7 +30,7 @@
 
 static int (*next_ioctl)(int, unsigned long, ...);
 static const volatile qp_lock *wanted;
-static int off, flips;
+static int off, flips, no_ask;
 static uint32_t first_plane;
 static int64_t due, looked;
 
@@ -50,6 +54,26 @@ __attribute__((constructor)) static void start(void) {
     name[strcspn(name, "\n")] = 0;
     for (unsigned i = 0; i < sizeof leave / sizeof *leave; i++)
         off |= !strcmp(name, leave[i]);
+    no_ask = off || !strcmp(name, "ffmpeg") || !strcmp(name, "pulseaudio");
+    /* Music beside a game: dArkOS takes its own mixer away when a game starts. sound/asound.conf brings one back, and only
+     * after the music player was used. Sound programs read this by themselves, 64 and 32 bit ones alike. */
+    if (!access(SOUND_CONF, R_OK))
+        setenv("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf:" SOUND_CONF, 0);
+}
+
+/* A program wants the speaker for itself while only our music has it: the music makes room, never the game. It is asked
+ * through the player's own socket, and the game's start waits a moment for it. */
+static int make_room(const char *path) {
+    const char *b = path && !strncmp(path, "/dev/snd/pcmC", 13) ? path + strlen(path) - 1 : 0;
+    if (no_ask || !b || *b != 'p')
+        return 0;
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    strcpy(a.sun_path, MUSIC_SOCK);
+    int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int ok = s >= 0 && sendto(s, "room\t", 5, MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a) == 5;
+    if (s >= 0)
+        close(s);
+    return ok;
 }
 
 /* the panel may start after the game: look again once a second until its file is there */
@@ -194,6 +218,58 @@ static const char *other_slot(const char *path, char *o, size_t n) {
     return o;
 }
 
+/* Many ports start their game with "sudo" (The Binding of Isaac and everything else that runs through Weston). sudo drops
+ * LD_PRELOAD, so this library never reached those games and neither lock worked there. When a shell script starts
+ * "sudo game ...", it becomes "sudo env LD_PRELOAD=<this library> game ...". Anything out of the ordinary stays as it is. */
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    static int (*next)(const char *, char *const[], char *const[]);
+    if (!next)
+        next = (int (*)(const char *, char *const[], char *const[]))dlsym(RTLD_NEXT, "execve");
+    if (!next) {
+        errno = ENOSYS;
+        return -1;
+    }
+    const char *b = strrchr(path, '/'), *mine = 0;
+    if (!envp || strcmp(b ? b + 1 : path, "sudo"))
+        return next(path, argv, envp);
+    char me[200];
+    ssize_t r = readlink("/proc/self/exe", me, sizeof me - 1);
+    me[r < 0 ? 0 : r] = 0;
+    b = strrchr(me, '/');
+    if (!b || (strcmp(b, "/bash") && strcmp(b, "/dash") && strcmp(b, "/sh")))
+        return next(path, argv, envp);
+    for (int i = 0; envp[i]; i++)
+        if (!strncmp(envp[i], "LD_PRELOAD=", 11))
+            mine = envp[i] + 11;
+    char set[300] = "";
+    while (mine && *mine) { /* only our own file out of the list */
+        size_t n = strcspn(mine, ": ");
+        const char *q = strstr(mine, "/quicklock.so");
+        if (q && q + 13 == mine + n && n < sizeof set - 12) {
+            snprintf(set, sizeof set, "LD_PRELOAD=%.*s", (int)n, mine);
+            break;
+        }
+        mine += n + (mine[n] != 0);
+    }
+    int n = 0, at = 1;
+    while (argv[n])
+        n++;
+    while (at < n && (!strcmp(argv[at], "-n") || !strcmp(argv[at], "-E") || !strcmp(argv[at], "-H") ||
+                      !strcmp(argv[at], "--preserve-env") || !strncmp(argv[at], "--preserve-env=", 15))) /* PortMaster */
+        at++;
+    if (!*set || at >= n || n > 4000 || *argv[at] == '-')
+        return next(path, argv, envp);
+    for (int i = at; i < n; i++)
+        if (!strncmp(argv[i], "LD_PRELOAD=", 11)) /* the script has its own wish */
+            return next(path, argv, envp);
+    char *to[n + 3];
+    memcpy(to, argv, at * sizeof *to);
+    to[at] = "env";
+    to[at + 1] = set;
+    memcpy(to + at + 2, argv + at, (n - at + 1) * sizeof *to);
+    return next(path, to, envp);
+}
+
 #define NEXT(name)                                                                                                     \
     static __typeof__(name) *next;                                                                                     \
     if (!next)                                                                                                         \
@@ -208,7 +284,15 @@ static const char *other_slot(const char *path, char *o, size_t n) {
         int mode = (how & O_CREAT) || (how & O_TMPFILE) == O_TMPFILE ? va_arg(v, int) : 0;                             \
         va_end(v);                                                                                                     \
         NEXT(name);                                                                                                    \
-        return next ? next(path, how, mode) : (int)syscall(SYS_openat, AT_FDCWD, path, how, mode);                     \
+        int f = next ? next(path, how, mode) : (int)syscall(SYS_openat, AT_FDCWD, path, how, mode);                    \
+        if (f < 0 && errno == EBUSY && make_room(path)) {                                                              \
+            struct timespec t = {0, 50000000};                                                                         \
+            for (int i = 0; f < 0 && i < 40; i++) {                                                                    \
+                nanosleep(&t, 0);                                                                                      \
+                f = next ? next(path, how, mode) : (int)syscall(SYS_openat, AT_FDCWD, path, how, mode);                \
+            }                                                                                                          \
+        }                                                                                                              \
+        return f;                                                                                                      \
     }
 #define FOPEN(name)                                                                                                    \
     FILE *name(const char *path, const char *how) {                                                                    \
@@ -217,5 +301,8 @@ static const char *other_slot(const char *path, char *o, size_t n) {
     }
 OPEN(open)
 OPEN(open64)
+/* programs built with more checks (the sound library is one) come in by these two */
+int __open_2(const char *path, int how) { return open(path, how); }
+int __open64_2(const char *path, int how) { return open64(path, how); }
 FOPEN(fopen)
 FOPEN(fopen64)

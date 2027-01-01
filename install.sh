@@ -18,7 +18,7 @@ menu_select() {
   if [ -s "$t" ]; then chown --reference="$f" "$t"; chmod --reference="$f" "$t"; mv "$t" "$f"; else rm -f "$t"; fi
   [ "$on" = active ] && systemctl start emulationstation; return 0
 }
-if [ "$1" = remove ]; then [ ! -f /etc/quickpanel-speeds ] || python3 /home/ark/quickpanel/speeds.py remove; menu_select true; sh /home/ark/quickpanel/hotkeys.sh back; sh /home/ark/quickpanel/lock.sh off; systemctl disable --now quickpanel.service quickpanel-update.timer 2>/dev/null; rm -f /etc/systemd/system/quickpanel.service /etc/systemd/system/quickpanel-update.*; systemctl daemon-reload; rm -rf /home/ark/quickpanel /home/ark/quickpanel.old "/opt/system/Tools/Quick Panel.sh" "/opt/system/Quick Panel.sh"; echo "removed (your panel settings stay in ~/.config/quickpanel)"; exit 0; fi
+if [ "$1" = remove ]; then [ ! -f /etc/quickpanel-speeds ] || python3 /home/ark/quickpanel/speeds.py remove; menu_select true; sh /home/ark/quickpanel/hotkeys.sh back; sh /home/ark/quickpanel/lock.sh off; systemctl disable --now quickpanel.service quickpanel-update.timer 2>/dev/null; rm -f /etc/systemd/system/quickpanel.service /etc/systemd/system/quickpanel-update.*; systemctl daemon-reload; rm -f /home/ark/.config/quickpanel/mixer.conf; rm -rf /home/ark/quickpanel /home/ark/quickpanel.old "/opt/system/Tools/Quick Panel.sh" "/opt/system/Quick Panel.sh"; echo "removed (your panel settings stay in ~/.config/quickpanel)"; exit 0; fi
 [ "$(uname -m)" = aarch64 ] || { echo "this console is not 64 bit"; exit 1; }
 systemctl stop quickpanel.service 2>/dev/null
 sh "$H/update.sh" "$H"; [ -x /home/ark/quickpanel/qp ] || { echo "the files could not be copied"; exit 1; }

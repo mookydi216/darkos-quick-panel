@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 """The music player behind the Music page. It goes on when the panel is closed, in the menu and in games.
-    player.py serve | refresh | keep LIST | drop LIST
+    player.py serve | refresh | keep LIST | drop LIST | mix (the panel says: another game runs)
 Songs come from the SD card (folder music) and, with Homelab Retro, from the Homelab's Music and its playlists.
 A song is fetched whole and then played by ffmpeg, so weak Wi-Fi never makes it stutter; the next one is fetched ahead."""
 import hashlib, json, os, random, re, shutil, signal, socket, subprocess, sys, threading, time  # noqa: E401
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "_lib"))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "_lib")]
+import mix  # noqa: E402
 SHM = Path(os.environ.get("QP_SHM", "/dev/shm"))
 STATE, SOCK, ON, KEEP = SHM / "qp-music.json", SHM / "qp-music.sock", SHM / "qp-music.on", SHM / "qp-music-keep.json"
 ART = SHM / "qp-art"
@@ -86,17 +87,19 @@ class Net:
             self.st = self.m.State()
             self.c = self.m.first_working_server(self.st)
 
-    def get(self, path):
+    def get(self, path): return self.ask("GET", path)
+
+    def ask(self, how, path, body=None):
         for turn in (0, 1):
             try:
                 self._open()
-                return self.m.call(self.st, self.c, "GET", path)
+                return self.m.call(self.st, self.c, how, path, json.dumps(body).encode()) if body is not None else self.m.call(self.st, self.c, how, path)
             except SystemExit:
                 self.c = None
                 raise OSError("the Homelab does not answer") from None
             except Exception as e:  # noqa: BLE001
-                if turn or getattr(e, "code", 0) in (401, 403, 404, 422):
-                    raise OSError(re.sub(r"^\d+: ", "", str(e))[:90]) from None
+                if turn or getattr(e, "code", 0) in (400, 401, 403, 404, 409, 422, 429, 502):
+                    raise OSError(getattr(e, "homelab", "") or re.sub(r"^\d+: ", "", str(e))[:90]) from None
                 self.c = None       # perhaps another way in works: home or away
 
     def song(self, iid, to, tell=None):
@@ -246,11 +249,13 @@ class Player:
         self.pos, self.t0, self.len, self.pic, self.err, self.pct = 0.0, 0.0, 0.0, "", "", 0
         self.want, self.held, self.turn, self.fails = False, False, 0, 0     # want: the person wants music; held: waiting for a game to end
         self.shuffle, self.repeat = int(qpl.conf("music_shuffle", "0") or 0), int(qpl.conf("music_repeat", "1") or 0)
-        self.vol, self.game, self.loading = self.volume(), False, False
+        self.name, self.game, self.loading = "", False, False
+        self.room, self.why, self.slept = "", "", self.sleep()      # room: the game that took the speaker for itself
+        mix.enable()
         self.used = time.monotonic()
 
-    def volume(self):
-        return max(0, min(100, int(self.q.conf("music_vol", "40") or 40)))
+    @staticmethod
+    def sleep(): return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
 
     @property
     def song(self): return self.songs[self.order[self.i]] if self.order else None
@@ -261,7 +266,7 @@ class Player:
         s = self.song or {}
         save(STATE, {"state": "load" if self.loading else "play" if self.proc else "pause" if self.want or self.pos else "stop", "id": s.get("id", ""), "title": s.get("title", ""),
                      "artist": s.get("artist", ""), "pos": round(self.now(), 1), "at": time.monotonic(), "len": round(self.len), "shuffle": self.shuffle, "repeat": self.repeat,
-                     "pic": self.pic, "what": self.what, "err": self.err, "pct": self.pct, "held": self.held, "pid": os.getpid()})
+                     "pic": self.pic, "what": self.what, "err": self.err, "pct": self.pct, "held": self.held, "why": self.why, "pid": os.getpid()})
         if self.proc: ON.write_text(str(os.getpid()))  # noqa: E701
         else: ON.unlink(missing_ok=True)  # noqa: E701
 
@@ -276,11 +281,12 @@ class Player:
     def sound(self):
         if not self.file or self.held:
             return
-        v = self.vol / 100 * (.45 if self.game and self.q.conf("music_quiet", "1") == "1" else 1)
+        v, m = mix.level(self.name)[0] / 100, mix.on()
+        if m: mix.set_all(self.name)  # noqa: E701
         self.t0 = time.monotonic()
-        self.proc = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{self.pos:.1f}", "-i", str(self.file), "-vn", "-af", f"volume={v * v:.4f}",
-                                      "-ar", "44100", "-ac", "2", "-f", os.environ.get("QP_SOUND", "alsa"), os.environ.get("QP_SOUND_TO", "default")],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.proc = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{self.pos:.1f}", "-i", str(self.file), "-vn", *([] if m else ["-af", f"volume={v * v:.4f}"]),
+                                      "-ar", "48000" if m else "44100", "-ac", "2", "-f", os.environ.get("QP_SOUND", "alsa"), os.environ.get("QP_SOUND_TO", "qp_music" if m else "default")],
+                                     env=mix.ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def again(self):
         """The same place with other settings."""
@@ -367,7 +373,7 @@ class Player:
         elif c == "toggle":
             if self.loading: self.want = not self.want  # noqa: E701
             elif self.proc: self.want = False; self.quiet()  # noqa: E701,E702
-            elif self.file: self.want, self.held = True, False; self.sound()  # noqa: E701,E702
+            elif self.file: self.want = True; self.room = ""; self.watch(); self.proc or self.sound()  # noqa: E701,E702
             elif self.order: self.begin()  # noqa: E701
             else: self.do("play", "here" if local() else "all"); return  # noqa: E701,E702
         elif c == "next": self.fails = 0; self.step(1); return  # noqa: E701,E702
@@ -380,8 +386,13 @@ class Player:
             self.shuffle ^= 1; self.q.conf_set("music_shuffle", self.shuffle)  # noqa: E702
             if self.order: self.mix()  # noqa: E701
         elif c == "repeat": self.repeat = (self.repeat + 1) % 3; self.q.conf_set("music_repeat", self.repeat)  # noqa: E701,E702
-        elif c == "vol": self.vol = self.volume(); self.again()  # noqa: E701,E702
-        elif c == "look": self.watch(); self.again()  # noqa: E701,E702
+        elif c in ("vol", "look"):
+            self.watch()
+            if mix.on(): mix.set_all(self.name)  # noqa: E701
+            else: self.again()  # noqa: E701
+        elif c == "room":                       # lock.c: a game wants the speaker for itself
+            self.quiet(); spotify.here.room(True); self.room, self.room_at = "?", time.monotonic()  # noqa: E702
+            self.watch()
         elif c == "stop": self.quiet(); self.turn += 1; self.want = self.loading = False; self.pos = 0.0; self.file = None  # noqa: E701,E702
         self.tell()
 
@@ -389,10 +400,15 @@ class Player:
         p = self.proc
         why = (p.stderr.read() or b"").decode(errors="replace")
         ran = time.monotonic() - self.t0
-        self.pos, self.proc = 0.0, None
+        at, self.pos, self.proc = self.now(), 0.0, None
+        if p.returncode and ran >= 3 and at < self.len - 3:     # the earbuds went, or the speaker was taken: on from here
+            self.pos = at; self.sound(); self.tell(); return  # noqa: E702
         if p.returncode and ran < 3:            # the sound is taken by something, or a broken file
+            if re.search("busy|resource", why, re.I) and self.game:
+                self.pos, self.room = at, self.name
+                self.watch(); self.tell(); return  # noqa: E702
             self.fails += 1
-            self.err = "This game keeps the sound to itself" if re.search("busy|resource", why, re.I) else "This song cannot be played"
+            self.err = "Something else keeps the sound to itself" if re.search("busy|resource", why, re.I) else "This song cannot be played"
             if self.fails > 2 or "busy" in why.lower():
                 self.want = False; self.tell(); return  # noqa: E702
             self.step(1); return  # noqa: E702
@@ -403,11 +419,17 @@ class Player:
 
     def watch(self):
         """Is a game running? Music can be for the menu only, for games only, or quieter in games."""
-        g = bool(self.q.playing().get("running"))
+        name = mix.game()
+        g = bool(name)
+        if self.room == "?": self.room = name or ("?" if time.monotonic() - self.room_at < 15 else ""); self.room or spotify.here.room(False)  # noqa: E701,E702
+        elif self.room and self.room != name: self.room = ""; spotify.here.room(False)  # noqa: E701,E702
         where = self.q.conf("music_where", "0")
-        held = where == "1" and g or where == "2" and not g
-        change = g != self.game or held != self.held
-        self.game, self.held = g, held
+        why = ("This game keeps the sound to itself" if self.room else "Waits until the game is closed" if where == "1" and g else "Waits for a game" if where == "2" and not g
+               else "Music is off in this game" if g and not mix.level(name)[0] else "")
+        held = bool(why)
+        new, change = name != self.name, g != self.game or held != self.held
+        self.game, self.held, self.name, self.why = g, held, name, why
+        if new and mix.on() and not change: mix.set_all(name)  # noqa: E701
         if change and self.want:
             self.quiet()
             if not held and self.file: self.sound()  # noqa: E701
@@ -420,6 +442,7 @@ class Player:
         s.settimeout(.4)
         look = 0.0
         self.tell()
+        threading.Thread(target=spotify.door, args=(self,), daemon=True).start()
         while True:
             try:
                 c, _, v = s.recv(400).decode().partition("\t")
@@ -427,10 +450,12 @@ class Player:
             except socket.timeout:
                 pass
             with self.lock:
+                if self.sleep() - self.slept > 1.5:        # the console slept: the same place again
+                    self.slept = self.sleep(); self.again(); spotify.here.woke()  # noqa: E702
                 if self.proc and self.proc.poll() is not None: self.ended()  # noqa: E701
-                if self.want and time.monotonic() - look > 4:
+                if (self.want or self.room) and time.monotonic() - look > 4:
                     look = time.monotonic(); self.watch()  # noqa: E702
-                if self.proc or self.loading: self.used = time.monotonic()  # noqa: E701
+                if self.proc or self.loading or spotify.here.busy(): self.used = time.monotonic()  # noqa: E701
                 if time.monotonic() - self.used > 1200: break  # noqa: E701
         self.bye()
 
@@ -462,10 +487,12 @@ def send(c, v=""):
         s.sendto(f"{c}\t{v}".encode(), str(SOCK))
     except OSError:
         return
-    for _ in range(25):
+    for _ in range(25 if c != "look" else 0):
         time.sleep(.05)
         if STATE.exists() and STATE.stat().st_mtime_ns != was: break  # noqa: E701
 
+
+import spotify  # noqa: E402 - it needs what is above
 
 if __name__ == "__main__":
     a = sys.argv[1:] + ["", ""]
@@ -477,3 +504,8 @@ if __name__ == "__main__":
     elif a[0] == "keep": keep(a[1])  # noqa: E701
     elif a[0] == "drop": drop(a[1])  # noqa: E701
     elif a[0] == "front": front(a[1])  # noqa: E701
+    elif a[0] == "mix":
+        for late in (0, 6) if os.path.exists(mix.PULSE) else (0,):
+            time.sleep(late); mix.set_all(mix.game())  # noqa: E702
+        if alive(): send("look")  # noqa: E701
+    elif a[0] == "spotify": spotify.main(a[1:])  # noqa: E701

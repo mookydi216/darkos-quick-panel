@@ -12,4 +12,7 @@ typedef struct {
 } qp_lock;
 /* "load" or "save" of RetroArch goes to this file instead of the slot it is at, for a few seconds (page.c, slot_do) */
 #define SLOT_FILE "/dev/shm/quickpanel.slot"
+/* music beside a game: what the sound library reads in every game, and where the music player listens */
+#define SOUND_CONF "/home/ark/quickpanel/sound/asound.conf"
+#define MUSIC_SOCK "/dev/shm/qp-music.sock"
 #endif

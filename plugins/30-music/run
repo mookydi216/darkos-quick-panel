@@ -2,7 +2,7 @@
 import os, sys
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "_lib")]
 from qpl import *  # noqa: F403
-import player as M
+import player as M, mix, spotify  # noqa: E401
 ME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "player.py"); PER = 80  # noqa: E702
 now = M.alive()
 names = lambda: {M.key(p["name"]): p for p in M.load(M.LIST, {"playlists": []})["playlists"]}  # noqa: E731
@@ -12,7 +12,7 @@ def the_player():
     n = now or {}
     st = {"play": 1, "load": 2}.get(n.get("state"), 0)
     pos = n.get("pos", 0) + (time.monotonic() - n["at"] if st == 1 else 0)
-    under = n.get("err") or ("Waits until the game is closed" if n.get("held") else f"Fetching, {n['pct']} %" if st == 2 and n.get("pct") else n.get("artist", ""))
+    under = n.get("err") or ((n.get("why") or "Waits") if n.get("held") else f"Fetching, {n['pct']} %" if st == 2 and n.get("pct") else n.get("artist", ""))
     row("P", "player", n.get("title") or "Nothing is playing", under or ("" if n.get("title") else "Press play, or choose below"),
         f"{int(max(0, pos))},{int(n.get('len', 0))},{st},{n.get('shuffle', int(conf('music_shuffle', '0') or 0))},{n.get('repeat', int(conf('music_repeat', '1') or 0))}", n.get("pic", ""))
 
@@ -33,13 +33,61 @@ def fresh():
     return False
 
 
-if VERB == "page":
+def the_mix():
+    title("Mix")
+    name = mix.game()
+    m, v = mix.level(name)
+    if not mix.on():
+        info("Each game keeps the sound to itself", "", "Switch this on, then music and games play together")
+        switch("mixer", "Music and games together", 0, "Counts from the next start of a game"); return  # noqa: E702
+    alone = bool(name) and mix.shared() is False
+    head(name or "In the menu")
+    if alone: info("This game cannot be turned down by itself", "", "It has the speaker alone. Close it and start it again; if this stays, the game does not allow it, and the music waits")  # noqa: E701
+    slider("mix_m", "Music", m, "mus", "Off" if not m else "")
+    if name:
+        if not alone: slider("mix_g", "Game", v, "vol", "Silent" if not v else "")  # noqa: E701
+        do("mix:music", "Only music", "On" if m and not v else "", "The game is silent") if not alone else None
+        do("mix:game", "Only game", "On" if v and not m else "", "The music waits")
+        if not alone: do("mix:both", "Both", "On" if m and v else "")  # noqa: E701
+        if mix.own(name): do("mix:forget", "As in other games", "", "Forgets the mix of this game")  # noqa: E701
+        info("Kept for this game", "", "It comes back each time you start it")
+    else: info("Start a game to set its mix", "", "Each game keeps its own")  # noqa: E701
+    head("Options")
+    switch("mixer", "Music and games together", 1, "Off: as it was, a game has the speaker alone")
+
+
+def mix_set():
+    name = mix.game()
+    m, v = mix.level(name)
+    if ID == "mixer":
+        conf_set("music_mixer", VALUE)
+        mix.enable() if VALUE == "1" else mix.disable(); say("Counts from the next start of a game"); again(); return  # noqa: E702
+    if ID == "mix:forget": mix.keep(name, None, None)  # noqa: E701
+    elif not name and ID.startswith("mix:"): say("The game has ended"); again(); return  # noqa: E701,E702
+    elif not name or (ID == "vol" and not mix.on()): conf_set("music_vol", VALUE)  # noqa: E701
+    else:
+        most = max(10, int(conf("music_vol", "40") or 40))
+        m, v = {"mix_m": (VALUE, v), "vol": (VALUE, v), "mix_g": (m, VALUE), "mix:music": (m or most, 0), "mix:game": (0, v or 100), "mix:both": (m or most, v or 100)}[ID]
+        mix.keep(name, m, v)
+    mix.set_all(name)
+    if now: M.send("look")  # noqa: E701
+    if ID.startswith("mix:"): again()  # noqa: E701
+
+
+if VERB == "page" and SUB == "mix": the_mix()  # noqa: E701
+elif SUB.split("/")[0] == "spotify": spotify.page_or_set(VERB, SUB, ID, VALUE)  # noqa: E701
+elif ID in ("vol", "mixer") or ID.startswith("mix"): mix_set()  # noqa: E701
+elif VERB == "page":
     p = SUB.split("/")
     if not shutil.which("ffmpeg"): info("No music player on this console", "", "It needs ffmpeg"); sys.exit()  # noqa: E701,E702
     if not SUB:
         fresh()
         the_player()
-        slider("vol", "Music volume", conf("music_vol", "40") or 40, "vol")
+        name = mix.game()
+        lv = mix.level(name)
+        slider("vol", "Music volume", lv[0] if mix.on() else conf("music_vol", "40") or 40, "vol")
+        page("mix", "Mix", ("Only music" if not lv[1] else "Only game" if not lv[0] else "Both") if name else "", "Music and game, each as loud as you like")
+        if RETRO: page("spotify", "Spotify", "", "Playlists, search, queue, devices")  # noqa: E701
         head("Your library")
         d, here = M.load(M.LIST, {"songs": [], "playlists": []}), M.local()
         if RETRO:
@@ -93,9 +141,6 @@ if VERB == "page":
         for h, x in M.kept()["lists"].items(): do(f"front:{h}", x["name"], "In use" if f == h else "", f"{len(x['ids'])} songs")  # noqa: E701
         info("More playlists", "", "Open a playlist and choose Keep on this console. Switch the music on or off in the menu: Settings > Sound")
 elif ID in ("toggle", "next", "prev", "shuffle", "repeat"): M.send(ID); again()  # noqa: E701,E702
-elif ID == "vol":
-    conf_set("music_vol", VALUE)
-    if now: M.send("vol")  # noqa: E701
 elif ID in ("where", "quiet"):
     conf_set("music_" + ID, VALUE)
     if now: M.send("look")  # noqa: E701

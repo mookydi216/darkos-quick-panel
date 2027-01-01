@@ -367,7 +367,7 @@ static int64_t sx_t, sy_t;
 static float sx_acc, sy_acc;
 /* on-screen keyboard */
 static int kb, kr, kc, kshift;
-static char kid[96], kname[100], ktext[96];
+static char kpage[96], kid[96], kname[100], ktext[96];
 static const char *KEYS[2][4] = {{"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._@"},
                                  {"!#$%&/()=?", "QWERTYUIOP", "ASDFGHJKL+", "ZXCVBNM,:;"}};
 
@@ -398,7 +398,7 @@ static ui_page *cur(void) {
 }
 
 static int can(ui_row *r) {
-    return r->k != 'H';
+    return r->k != 'H' && r->k != 'Q';
 }
 
 static void ask(void) {
@@ -424,6 +424,7 @@ static void heights(ui_page *p) {
                : r->k == 'T' ? z(45) + n + z(44)
                : r->k == 'V' ? z(78)
                : r->k == 'P' ? z(178)
+               : r->k == 'Q' ? z(236)
                              : z(46) + n;
         r->y = y;
         y += r->h;
@@ -523,6 +524,9 @@ void ui_fill(const char *id, const char *text) {
             CAT(r->val, "%s", f[3]);
             CAT(r->note, "%s", f[4]);
             CAT(r->pic, "%s", f[5]);
+            break;
+        case 'Q':
+            CAT(r->pic, "%s", f[1]);
             break;
         case 'P': {
             int mixed = 0, again = 0, state = 0;
@@ -912,6 +916,7 @@ static void press(void) {
         kc = 0;
         kshift = 0;
         *ktext = 0;
+        CAT(kpage, "%s", cur()->id);
         CAT(kid, "%s", r->id);
         CAT(kname, "%s", r->name);
     }
@@ -960,7 +965,7 @@ static void kb_key(int k) {
         } else {
             kb = 0;
             if (C.set)
-                C.set(cur()->id, kid, ktext);
+                C.set(kpage, kid, ktext);
             memset(ktext, 0, sizeof ktext);
         }
     }
@@ -1051,6 +1056,14 @@ void ui_key(int k, int down) {
         go_tab(tab - 1);
     else if (k == UK_R)
         go_tab(tab + 1);
+    else if (k == UK_Y && ST.game) { /* from every page: type something into the game */
+        kb = kr = 1;
+        kc = kshift = 0;
+        *ktext = 0;
+        CAT(kpage, "game");
+        CAT(kid, "type");
+        CAT(kname, "Type into the game");
+    }
 }
 
 void ui_stick(float x, float y) {
@@ -1185,7 +1198,10 @@ int ui_step(int64_t now) {
             m |= ease(&q->av, to, dt, 26, .003f);
     }
     for (int i = 0; want && i < p->n; i++)
-        if (p->r[i].k == 'P') {
+        if (p->r[i].k == 'Q') { /* scanned by now? */
+            if (now - p->asked > 2500000)
+                ask();
+        } else if (p->r[i].k == 'P') {
             ui_row *q = &p->r[i];
             static int shown;
             static int64_t asked;
@@ -1385,7 +1401,38 @@ static void player(ui_row *r, float x0, float y, int s) {
     box(x0, y + r->h - 1, PW - z(56), 1, C_.row, 255);
 }
 
+/* a QR code: black on white with its border, whole dots so that a phone reads it */
+static void qrcode(ui_row *r, float x0, float y) {
+    char l[180][180];
+    int n = 0;
+    FILE *f = fopen(r->pic, "re");
+    while (f && n < 177 && fgets(l[n], sizeof l[n], f)) {
+        l[n][strcspn(l[n], "\r\n")] = 0;
+        if (l[n][0] != '0' && l[n][0] != '1')
+            break;
+        n++;
+    }
+    if (f)
+        fclose(f);
+    if (n < 21)
+        return;
+    int d = z(226) / (n + 8), full, x;
+    if (d < 1)
+        d = 1;
+    full = d * (n + 8);
+    x = x0 + (PW - z(56) - full) / 2;
+    box(x, y + z(4), full, full, 0xffffff, 255);
+    for (int j = 0; j < n; j++)
+        for (int i = 0; i < n && l[j][i]; i++)
+            if (l[j][i] == '1')
+                box(x + (i + 4) * d, y + z(4) + (j + 4) * d, d, d, 0, 255);
+}
+
 static void row(ui_row *r, float x0, float y, int s) {
+    if (r->k == 'Q') {
+        qrcode(r, x0, y);
+        return;
+    }
     if (r->k == 'P') {
         player(r, x0, y, s);
         return;
@@ -1617,9 +1664,11 @@ void ui_draw(uint32_t *px, int pitch) {
         fx = btn(fx, "B", depth || !rail ? "BACK" : "CLOSE", fy);
         ui_row *r = sel();
         if (rail)
-            btn(fx, "A", "OPEN", fy);
+            fx = btn(fx, "A", "OPEN", fy);
         else if (r && r->k != 'I' && r->k != 'S')
-            btn(fx, "A", "SELECT", fy);
+            fx = btn(fx, "A", "SELECT", fy);
+        if (ST.game)
+            btn(fx, "Y", "KEYBOARD", fy);
     }
     if (kb)
         keyboard();
